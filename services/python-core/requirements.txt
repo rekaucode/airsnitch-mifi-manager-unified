@@ -1,0 +1,7 @@
+# Gabungan dependensi Python (vanhoefm/airsnitch + developmentrewind-arch/mifi-manager)
+mpmath==1.3.0  # asal: A
+pbkdf2==1.3  # asal: A
+pycryptodome==3.9.7  # asal: A
+scapy==2.6.1  # asal: A
+sympy==1.13.3  # asal: A
+wheel==0.45.1  # asal: A
