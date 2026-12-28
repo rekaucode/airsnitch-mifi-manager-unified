@@ -32,6 +32,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Gabungkan 100% file Repo A dan Repo B secara lossless
         if: ${{ !hashFiles('.link2ink-merged') }}
         shell: bash
@@ -89,6 +94,20 @@ jobs:
             mkdir -p "services/$SLUG_A" "services/$SLUG_B" "packages/bridge"
             cp -a "$WORK_TMP/repo-a/." "services/$SLUG_A/"
             cp -a "$WORK_TMP/repo-b/." "services/$SLUG_B/"
+            if [[ -f "services/$SLUG_B/vite.config.ts" && -f "services/$SLUG_B/package.json" ]]; then
+              node - "$SLUG_B" <<'NODE'
+          const fs = require("node:fs");
+          const appDir = `services/${process.argv[2]}`;
+          const manifest = `${appDir}/package.json`;
+          const pkg = JSON.parse(fs.readFileSync(manifest, "utf8"));
+          if (!pkg.dependencies?.vite && !pkg.devDependencies?.vite) {
+            pkg.devDependencies = { ...pkg.devDependencies, vite: "^7.3.8" };
+            fs.writeFileSync(manifest, `${JSON.stringify(pkg, null, 2)}\n`);
+          }
+          NODE
+              rm -f "services/$SLUG_B/package-lock.json" "services/$SLUG_B/bun.lock"
+              (cd "services/$SLUG_B" && npm install --package-lock-only --legacy-peer-deps --no-audit --no-fund)
+            fi
           else
             copy_lossless "$WORK_TMP/repo-a" "_conflicts/$SLUG_A"
             copy_lossless "$WORK_TMP/repo-b" "_conflicts/$SLUG_B"
@@ -97,7 +116,7 @@ jobs:
           # Terapkan manifest gabungan dengan mencadangkan manifest asli
           if [[ "$APPLY_MANIFESTS" == "true" && -d "_merged_manifests" ]]; then
             while IFS= read -r -d '' man_file; do
-              local rel="${man_file#_merged_manifests/}"
+              rel="${man_file#_merged_manifests/}"
               if [[ -e "./$rel" ]]; then
                 mkdir -p "$(dirname "_original_manifests/$rel")"
                 cp -a "./$rel" "_original_manifests/$rel"
@@ -174,11 +193,8 @@ jobs:
             CAP_CFG="$(find . -maxdepth 4 -type f -name 'capacitor.config.*' \
               -not -path './_conflicts/*' -not -path '*/node_modules/*' 2>/dev/null | head -n 1 || true)"
             if [[ -n "$CAP_CFG" ]]; then
-              CAP_DIR="$(dirname "$CAP_CFG")"
-              if [[ -f "$CAP_DIR/android/gradlew" ]]; then
-                PROJECT_DIR="$CAP_DIR"
-                PROJECT_TYPE="capacitor"
-              fi
+              PROJECT_DIR="$(dirname "$CAP_CFG")"
+              PROJECT_TYPE="capacitor"
             fi
           fi
 
@@ -197,7 +213,17 @@ jobs:
         if: ${{ steps.detect.outputs.project_type == 'android-gradle' || steps.detect.outputs.project_type == 'capacitor' }}
         uses: android-actions/setup-android@v3
 
-      - name: Build APK (Android Gradle)
+      - name: Install Android SDK 34 (Capacitor)
+        if: ${{ steps.detect.outputs.project_type == 'capacitor' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          set +o pipefail
+          yes | sdkmanager --licenses >/dev/null
+          set -o pipefail
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build Release APK (Android Gradle)
         if: ${{ steps.detect.outputs.project_type == 'android-gradle' }}
         working-directory: ${{ steps.detect.outputs.project_dir }}
         shell: bash
@@ -205,25 +231,94 @@ jobs:
           set -euo pipefail
           if [[ -f "./gradlew" ]]; then
             chmod +x ./gradlew
-            ./gradlew assembleDebug --no-daemon --stacktrace
+            ./gradlew assembleRelease --no-daemon --stacktrace
           else
-            gradle assembleDebug --no-daemon --stacktrace
+            gradle assembleRelease --no-daemon --stacktrace
           fi
 
-      - name: Build APK (Capacitor)
+      - name: Build Release APK (Capacitor)
+        id: build
         if: ${{ steps.detect.outputs.project_type == 'capacitor' }}
         working-directory: ${{ steps.detect.outputs.project_dir }}
         shell: bash
         run: |
           set -euo pipefail
-          if [[ -f package.json ]]; then
-            npm install --legacy-peer-deps || true
-            npm run build || true
-            npx cap sync android || true
+          if [[ ! -f package.json ]]; then
+            echo "::error::Capacitor project is missing package.json"
+            exit 1
           fi
+
+          npm install --legacy-peer-deps --no-audit --no-fund
+          npm install --no-save --no-package-lock --legacy-peer-deps --no-audit --no-fund \
+            @capacitor/core@6 @capacitor/cli@6 @capacitor/android@6
+          npm run typecheck
+          npm run build
+
+          if [[ ! -d android ]]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+          mkdir -p android/app/src/main/java/com/mifimanager/m6studio
+          cp android-native/DeviceSmsPlugin.java android/app/src/main/java/com/mifimanager/m6studio/
+          cp android-native/MainActivity.java android/app/src/main/java/com/mifimanager/m6studio/
+          node <<'NODE'
+          const fs = require("node:fs");
+          const manifest = "android/app/src/main/AndroidManifest.xml";
+          let xml = fs.readFileSync(manifest, "utf8");
+          if (!xml.includes("usesCleartextTraffic")) {
+            xml = xml.replace("<application", '<application android:usesCleartextTraffic="true"');
+          }
+          for (const permission of [
+            "android.permission.ACCESS_NETWORK_STATE",
+            "android.permission.ACCESS_WIFI_STATE",
+            "android.permission.READ_SMS",
+          ]) {
+            if (!xml.includes(permission)) {
+              xml = xml.replace("</manifest>", `    <uses-permission android:name="${permission}" />\n</manifest>`);
+            }
+          }
+          if (!xml.includes("android.hardware.telephony")) {
+            xml = xml.replace("</manifest>", '    <uses-feature android:name="android.hardware.telephony" android:required="false" />\n</manifest>');
+          }
+          fs.writeFileSync(manifest, xml);
+          NODE
+
+          SIGNED=unsigned
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
+            : "${ANDROID_KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD is required with ANDROID_KEYSTORE_BASE64}"
+            : "${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS is required with ANDROID_KEYSTORE_BASE64}"
+            : "${ANDROID_KEY_PASSWORD:?ANDROID_KEY_PASSWORD is required with ANDROID_KEYSTORE_BASE64}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+            cat <<'GRADLE' >> android/app/build.gradle
+          android {
+            signingConfigs {
+              release {
+                storeFile file("release.keystore")
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+              }
+            }
+            buildTypes {
+              release {
+                signingConfig signingConfigs.release
+              }
+            }
+          }
+          GRADLE
+            SIGNED=release
+          fi
+
           cd android
           chmod +x ./gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
+          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
       - name: Setup Flutter
         if: ${{ steps.detect.outputs.project_type == 'flutter' }}
@@ -231,41 +326,48 @@ jobs:
         with:
           channel: stable
 
-      - name: Build APK (Flutter)
+      - name: Build Release APK (Flutter)
         if: ${{ steps.detect.outputs.project_type == 'flutter' }}
         working-directory: ${{ steps.detect.outputs.project_dir }}
         shell: bash
         run: |
           set -euo pipefail
           flutter pub get
-          flutter build apk --debug
+          flutter build apk --release
 
       - name: Upload Artifact APK
         if: ${{ steps.detect.outputs.project_type != 'non-android' }}
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug-apk
+          name: app-release-apk
           path: |
-            **/*.apk
+            **/outputs/apk/release/*.apk
+            **/outputs/flutter-apk/app-release.apk
             !_conflicts/**
             !_original_manifests/**
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Buat Ringkasan Build
         if: always()
         shell: bash
         run: |
           {
-            echo "## Ringkasan Merge & Build Link2Ink"
+            echo "## Ringkasan Merge & Release Build"
             echo "- Repo A: `$REPO_A`"
             echo "- Repo B: `$REPO_B`"
             echo "- Mode: $( [[ "$IS_POLYGLOT" == "true" ]] && echo "Polyglot Monorepo" || echo "Unified Workspace (Lossless)" )"
+            echo "- Status workflow: `${{ job.status }}`"
             echo "- Tipe Proyek Terdeteksi: `${{ steps.detect.outputs.project_type }}`"
             echo "- Direktori Build: `${{ steps.detect.outputs.project_dir }}`"
-            if [[ "${{ steps.detect.outputs.project_type }}" == "non-android" ]]; then
-              echo "- Catatan: Tidak ditemukan target Android/Flutter/Capacitor (`com.android.application` / `pubspec.yaml`). Seluruh file gabungan sudah berhasil dipush ke repositori ini."
+            if [[ "${{ job.status }}" != "success" ]]; then
+              echo "- Catatan: Ada langkah yang gagal; APK release belum berhasil dibuat."
+            elif [[ "${{ steps.detect.outputs.project_type }}" == "non-android" ]]; then
+              echo "- Catatan: Tidak ditemukan target Android/Flutter/Capacitor. APK tidak dibuat."
             else
-              echo "- Artifact APK tersedia di bagian **Artifacts** di halaman run ini (`app-debug-apk`)."
+              echo "- APK release tersedia di bagian **Artifacts** di halaman run ini (`app-release-apk`)."
+              if [[ -n "${{ steps.build.outputs.signed }}" ]]; then
+                echo "- Status tanda tangan: `${{ steps.build.outputs.signed }}`."
+              fi
             fi
           } | tee BUILD_SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
 
