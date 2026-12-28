@@ -1,0 +1,13 @@
+# Strategi Monorepo Poliglot Terpadu
+name: airsnitch-mifi-manager-unified
+strategy: multi-service-monorepo
+services:
+  - name: airsnitch
+    source: vanhoefm/airsnitch
+    path: ./services/airsnitch
+  - name: mifi-manager
+    source: developmentrewind-arch/mifi-manager
+    path: ./services/mifi-manager
+  - name: integration-bridge
+    role: API Gateway / Kontrak Bersama / Event Bus
+    path: ./packages/bridge
