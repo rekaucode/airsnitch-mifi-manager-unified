@@ -286,7 +286,7 @@ jobs:
           fs.writeFileSync(manifest, xml);
           NODE
 
-          SIGNED=unsigned
+          SIGNED=debug
           if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" ]]; then
             : "${ANDROID_KEYSTORE_PASSWORD:?ANDROID_KEYSTORE_PASSWORD is required with ANDROID_KEYSTORE_BASE64}"
             : "${ANDROID_KEY_ALIAS:?ANDROID_KEY_ALIAS is required with ANDROID_KEYSTORE_BASE64}"
@@ -310,11 +310,34 @@ jobs:
           }
           GRADLE
             SIGNED=release
+          else
+            DEBUG_KEYSTORE="$HOME/.android/debug.keystore"
+            mkdir -p "$(dirname "$DEBUG_KEYSTORE")"
+            if [[ ! -f "$DEBUG_KEYSTORE" ]]; then
+              keytool -genkeypair -noprompt -keystore "$DEBUG_KEYSTORE" -storepass android \
+                -keypass android -alias androiddebugkey -dname "CN=Android Debug,O=Android,C=US" \
+                -keyalg RSA -keysize 2048 -validity 10000
+            fi
+            cat <<'GRADLE' >> android/app/build.gradle
+          android {
+            buildTypes {
+              release {
+                signingConfig signingConfigs.debug
+              }
+            }
+          }
+          GRADLE
           fi
 
           cd android
           chmod +x ./gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
+          APK_PATH="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          if [[ -z "$APK_PATH" ]]; then
+            echo "::error::Release build produced no APK"
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "$APK_PATH"
           echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

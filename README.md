@@ -23,8 +23,10 @@ Workflow `.github/workflows/merge-and-build-apk.yml` menggabungkan sumber ke
 secara manual melalui **Actions → Merge & Build APK → Run workflow** bila diperlukan.
 
 Untuk proyek MiFi Manager, workflow membangun APK Android varian release dan
-mengunggahnya sebagai artifact `app-release-apk`. APK tidak ditandatangani secara
-default; untuk menandatanganinya, atur secrets `ANDROID_KEYSTORE_BASE64`,
-`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, dan `ANDROID_KEY_PASSWORD`.
+mengunggahnya sebagai artifact `app-release-apk`. Tanpa keystore, APK ditandatangani
+dengan debug key agar bisa dipasang untuk pengujian; tanda tangan ini tidak stabil untuk
+pembaruan berikutnya. Untuk rilis bertanda tangan permanen, atur secrets
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, dan
+`ANDROID_KEY_PASSWORD`.
 
 Lihat `MERGE_REPORT.md` untuk detail strategi penggabungan.
