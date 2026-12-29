@@ -5,6 +5,8 @@
  * The router's web server handles one request at a time, so calls are strictly serialised.
  */
 
+import { DEFAULT_ADMIN_PASSWORDS } from './security';
+
 export const DEFAULT_HOST = '192.168.100.1';
 
 const AUTH_KEY = 'mifi_auth';
@@ -233,6 +235,51 @@ async function login(creds: Credentials, timeoutMs: number): Promise<string> {
   throw new RouterError('auth', 'The router did not accept that username or password.');
 }
 
+function isLocalRouterHost(host: string): boolean {
+  const normalized = normalizeHost(host).toLowerCase();
+  if (normalized === 'localhost' || normalized.endsWith('.local')) return true;
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized)) return false;
+
+  const octets = normalized.split('.').map(Number);
+  if (octets.some((octet) => octet > 255)) return false;
+  return (
+    octets[0] === 10 ||
+    octets[0] === 127 ||
+    (octets[0] === 192 && octets[1] === 168) ||
+    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+    (octets[0] === 169 && octets[1] === 254)
+  );
+}
+
+async function tryFactoryPasswords(
+  host: string,
+  username: string,
+  remember: boolean
+): Promise<boolean> {
+  if (!isLocalRouterHost(host)) return false;
+
+  return enqueue(async () => {
+    for (const password of DEFAULT_ADMIN_PASSWORDS) {
+      try {
+        const token = await login({ host, username, password }, DEFAULT_TIMEOUT_MS);
+        credentials = { host, username, password };
+        await saveSession(host, token);
+        await writeStoredAuth({
+          host,
+          username,
+          password: remember ? password : undefined,
+          remember,
+        });
+        return true;
+      } catch (err) {
+        if (!(err instanceof RouterError) || err.kind !== 'auth') throw err;
+      }
+      await delay(REQUEST_GAP_MS);
+    }
+    return false;
+  });
+}
+
 async function saveSession(host: string, value: string): Promise<void> {
   session = value;
   try {
@@ -274,7 +321,6 @@ async function writeStoredAuth(auth: StoredAuth): Promise<void> {
 export async function hydrate(): Promise<StoredAuth | null> {
   const stored = await readStoredAuth();
   if (!hydrated) {
-    hydrated = true;
     if (stored?.remember && stored.password) {
       credentials = {
         host: stored.host,
@@ -290,7 +336,14 @@ export async function hydrate(): Promise<StoredAuth | null> {
       } catch {
         // Start without a cached session.
       }
+    } else {
+      await tryFactoryPasswords(
+        normalizeHost(stored?.host ?? DEFAULT_HOST),
+        stored?.username || 'admin',
+        stored?.remember ?? true
+      );
     }
+    hydrated = true;
   }
   return stored;
 }

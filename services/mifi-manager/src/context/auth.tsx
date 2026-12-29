@@ -37,16 +37,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let cancelled = false;
-    client.hydrate().then((stored) => {
-      if (cancelled) return;
-      setState({
-        status: client.hasCredentials() ? 'signedIn' : 'signedOut',
-        host: stored?.host ?? client.DEFAULT_HOST,
-        username: stored?.username ?? 'admin',
-        remember: stored?.remember ?? true,
-        notice: null,
+    client
+      .hydrate()
+      .then((stored) => {
+        if (cancelled) return;
+        setState({
+          status: client.hasCredentials() ? 'signedIn' : 'signedOut',
+          host: stored?.host ?? client.DEFAULT_HOST,
+          username: stored?.username ?? 'admin',
+          remember: stored?.remember ?? true,
+          notice: null,
+        });
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setState((current) => ({
+          ...current,
+          status: 'signedOut',
+          notice: err instanceof Error ? err.message : 'Could not connect to the router.',
+        }));
       });
-    });
     return () => {
       cancelled = true;
     };

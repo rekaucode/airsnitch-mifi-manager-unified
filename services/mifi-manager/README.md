@@ -54,10 +54,14 @@ Light and dark themes follow the phone's setting.
 
 ### Signing in
 
-With **Remember me** on, the username and password are stored encrypted on the phone
-(Android Keystore via `expo-secure-store`). The app then signs in by itself, including when the
-router's session expires, and only asks again if the router rejects the saved password. Being
-out of range of the hotspot does not clear the saved login.
+With **Remember me** on, the username and password are stored in the app's local storage on the
+device (not encrypted by the app). It then signs in by itself, including when the router's
+session expires, and only asks again if the router rejects the saved password. Being out of
+range of the hotspot does not clear the saved login.
+
+On first launch without a saved password, the app checks a short list of common factory
+passwords against the local router in the background. If none matches, it shows the sign-in
+screen; it does not try passwords against non-local hosts.
 
 With Remember me off, the password is kept only until the app is closed.
 
